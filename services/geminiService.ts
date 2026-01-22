@@ -1,6 +1,6 @@
 
 import { GoogleGenAI, Type } from "@google/genai";
-import { AnalysisResult, FileNode, DeepFileAnalysis } from "../types";
+import { AnalysisResult, FileNode, DeepFileAnalysis, CommitInfo } from "../types";
 
 export interface FolderAnalysis {
   purpose: string;
@@ -119,7 +119,8 @@ export class GeminiService {
     return JSON.parse(response.text || '{}') as FolderAnalysis;
   }
 
-  async analyzeFileDeeply(path: string, content: string): Promise<DeepFileAnalysis> {
+  async analyzeFileDeeply(path: string, content: string, commitHistory: CommitInfo[]): Promise<DeepFileAnalysis> {
+    const historyText = commitHistory.map(c => `${c.author.login}: ${c.message}`).join('\n');
     const prompt = `
       Provide a deep dive explanation for the file at path: ${path}.
       
@@ -128,11 +129,15 @@ export class GeminiService {
       ${content.substring(0, 8000)}
       \`\`\`
 
+      COMMIT HISTORY FOR THIS FILE:
+      ${historyText}
+
       Tasks:
       1. Detailed explanation of what the code does.
-      2. List key functions or components and their role.
-      3. Explain how this file is used in a typical project.
-      4. List pros and cons or potential risks of this implementation.
+      2. List key functions/components and their role.
+      3. Based on the commit history and code, identify who (which author) is likely responsible for the main logic or specific lines/sections.
+      4. Explain how this file is used in a typical project.
+      5. List pros and cons or potential risks of this implementation.
       
       Respond ONLY with JSON.
     `;

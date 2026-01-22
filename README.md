@@ -5,9 +5,15 @@ GitLens AI is a next-generation repository analysis tool powered by Gemini Pro. 
 
 ![GitLens AI Dashboard](https://images.unsplash.com/photo-1555066931-4365d14bab8c?q=80&w=2070&auto=format&fit=crop) 
 
-## 🚀 How to Use This Tool
+## 🚀 Getting Started
 
-Anyone with a GitHub account can use GitLens AI. **Note: You do NOT need a Gemini API key.** The AI intelligence is built into the platform; you only provide a GitHub token to allow the app to read your code.
+To use this tool, you will need two credentials: a **GitHub Access Token** and a **Google Gemini API Key**.
+
+### 🛠️ Developer Setup (Self-Hosting)
+If you are running this project locally, you must configure your environment:
+1. Create a `.env` file in the root directory.
+2. Add your Gemini API Key: `API_KEY=your_gemini_api_key_here`.
+3. You can get a free key at [ai.google.dev](https://ai.google.dev/).
 
 ### 1. Generate a GitHub Access Token
 To read your repository data, the app needs permission via a **Personal Access Token (Classic)**:
@@ -29,7 +35,7 @@ To read your repository data, the app needs permission via a **Personal Access T
 
 ### 4. Explore Deeply
 - **Overview Tab**: View the high-level architecture and a visual map of how files connect.
-- **Deep Dive Explorer**: Navigate folders. Click any folder for a "What is this folder for?" summary, or click any file (like `.py`, `.js`, `.ts`) for an exact breakdown of what it does, why it's there, and its pros/cons.
+- **Deep Dive Explorer**: Navigate folders. Click any folder for a "What is this folder for?" summary, or click any file (like `.py`, `.js`, `.ts`) for an exact breakdown of what it does, why it's there, and its contributors.
 - **History Tab**: See the timeline of who committed what and when.
 
 ---
@@ -47,12 +53,12 @@ To read your repository data, the app needs permission via a **Personal Access T
 
 ### Contributor & History Timeline
 - **Global History**: View a unified commit timeline.
-- **File-Specific Lineage**: See who modified specific lines and why.
+- **Line-Level Attribution**: The AI analyzes commit history to tell you which developer is responsible for which logic blocks.
 
 ## 🛠️ Technology Stack
 - **Frontend**: React 19, Tailwind CSS.
 - **Visualization**: D3.js.
-- **AI Engine**: Google Gemini 3 Pro (Injected via Environment).
+- **AI Engine**: Google Gemini 3 Pro.
 - **Data Source**: GitHub REST API.
 
 ---

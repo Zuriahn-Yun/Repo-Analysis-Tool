@@ -16,8 +16,13 @@ const App: React.FC = () => {
   const [currentFiles, setCurrentFiles] = useState<FileNode[]>([]);
   const [pathHistory, setPathHistory] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'architecture' | 'files' | 'commits' | 'explorer'>('architecture');
+  const [activeTab, setActiveTab] = useState<'architecture' | 'explorer' | 'commits'>('architecture');
   
+  // Login State
+  const [loginInput, setLoginInput] = useState("");
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+
   // Repo list loading state
   const [analyzingRepoId, setAnalyzingRepoId] = useState<number | null>(null);
 
@@ -32,8 +37,8 @@ const App: React.FC = () => {
   const [fileCommits, setFileCommits] = useState<CommitInfo[]>([]);
   const [explorerLoading, setExplorerLoading] = useState(false);
 
-  const githubService = auth.token ? new GitHubService(auth.token) : null;
-  const geminiService = new GeminiService();
+  const githubService = useMemo(() => auth.token ? new GitHubService(auth.token) : null, [auth.token]);
+  const geminiService = useMemo(() => new GeminiService(), []);
 
   const loadingMessages = [
     "Fetching repository structural data...",
@@ -54,20 +59,44 @@ const App: React.FC = () => {
     return () => clearInterval(interval);
   }, [loading]);
 
+  // Initial load if token exists
   useEffect(() => {
-    if (githubService) {
-      githubService.getUser()
-        .then(user => setAuth(prev => ({ ...prev, user })))
-        .catch(() => {
-          localStorage.removeItem('gh_token');
-          setAuth({ token: null, user: null });
-        });
-
-      githubService.getUserRepos()
+    if (auth.token && !auth.user) {
+      setIsVerifying(true);
+      const service = new GitHubService(auth.token);
+      service.getUser()
+        .then(user => {
+          setAuth(prev => ({ ...prev, user }));
+          return service.getUserRepos();
+        })
         .then(setRepos)
-        .catch(() => setError("Failed to fetch repositories."));
+        .catch(() => {
+          setLoginError("Token session expired or invalid.");
+          setAuth({ token: null, user: null });
+          localStorage.removeItem('gh_token');
+        })
+        .finally(() => setIsVerifying(false));
     }
-  }, [auth.token]);
+  }, []);
+
+  const handleLogin = async () => {
+    if (!loginInput.trim()) return;
+    setIsVerifying(true);
+    setLoginError(null);
+    try {
+      const service = new GitHubService(loginInput);
+      const user = await service.getUser();
+      const userRepos = await service.getUserRepos();
+      
+      localStorage.setItem('gh_token', loginInput);
+      setAuth({ token: loginInput, user });
+      setRepos(userRepos);
+    } catch (err: any) {
+      setLoginError("Verification failed. Check your token and permissions (repo, user).");
+    } finally {
+      setIsVerifying(false);
+    }
+  };
 
   const filteredFiles = useMemo(() => {
     if (!explorerSearch) return currentFiles;
@@ -91,7 +120,7 @@ const App: React.FC = () => {
     if (!githubService || !selectedRepo) return;
     setIsFolderNavigating(true);
     setSelectedFile(null);
-    setExplorerSearch(""); // Reset search on navigate
+    setExplorerSearch("");
     try {
       const contents = await githubService.getRepoContents(selectedRepo.owner.login, selectedRepo.name, path);
       const fileArray = Array.isArray(contents) ? contents : [contents];
@@ -119,7 +148,7 @@ const App: React.FC = () => {
         githubService.getRepoCommits(selectedRepo.owner.login, selectedRepo.name, file.path)
       ]);
       setFileCommits(history);
-      const analysis = await geminiService.analyzeFileDeeply(file.path, content);
+      const analysis = await geminiService.analyzeFileDeeply(file.path, content, history);
       setFileAnalysis(analysis);
     } catch (err) {
       console.error(err);
@@ -141,18 +170,14 @@ const App: React.FC = () => {
     setActiveTab('architecture');
 
     try {
-      setLoadingMessage("Fetching root contents...");
       const contents = await githubService.getRepoContents(repo.owner.login, repo.name);
       setCurrentFiles(contents);
-
-      setLoadingMessage("Downloading recent commits...");
       const recentCommits = await githubService.getRepoCommits(repo.owner.login, repo.name);
       setCommits(recentCommits);
 
-      setLoadingMessage("Performing structural AI analysis...");
       const keyFiles = contents
         .filter(f => f.type === 'file' && (f.name.match(/\.(ts|js|py|go|rs|tsx|jsx|json)$/) || f.name === 'README.md'))
-        .slice(0, 10);
+        .slice(0, 8);
 
       const fileContents: Record<string, string> = {};
       for (const file of keyFiles) {
@@ -171,42 +196,43 @@ const App: React.FC = () => {
     }
   };
 
-  const handleLogin = (token: string) => {
-    localStorage.setItem('gh_token', token);
-    setAuth({ token, user: null });
-  };
-
   const handleLogout = () => {
     localStorage.removeItem('gh_token');
     setAuth({ token: null, user: null });
     setSelectedRepo(null);
+    setLoginInput("");
   };
 
-  if (!auth.token) {
+  if (!auth.token || !auth.user) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#0d1117] p-4">
         <div className="max-w-md w-full bg-[#161b22] border border-[#30363d] rounded-xl p-8 shadow-2xl text-center">
-          <div className="w-20 h-20 bg-gradient-to-br from-blue-500 to-purple-600 rounded-full flex items-center justify-center mx-auto mb-6 shadow-lg shadow-blue-500/20 animate-pulse">
-            <i className="fab fa-github text-4xl text-white"></i>
+          <div className="w-20 h-20 bg-gradient-to-br from-blue-500 to-purple-600 rounded-full flex items-center justify-center mx-auto mb-6 shadow-lg shadow-blue-500/20">
+            <i className={`fab fa-github text-4xl text-white ${isVerifying ? 'animate-spin' : ''}`}></i>
           </div>
           <h1 className="text-3xl font-bold text-white mb-2">GitLens AI</h1>
           <p className="text-[#8b949e] mb-8">Professional Architectural Deep-Dive Tool</p>
           <div className="space-y-4">
-            <input 
-              type="password" 
-              placeholder="Paste GitHub Token (repo scope)"
-              className="w-full bg-[#0d1117] border border-[#30363d] text-white px-4 py-3 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none transition-all"
-              id="tokenInput"
-            />
+            <div className="relative">
+              <input 
+                type="password" 
+                value={loginInput}
+                onChange={(e) => setLoginInput(e.target.value)}
+                placeholder="Paste GitHub Token (repo scope)"
+                className="w-full bg-[#0d1117] border border-[#30363d] text-white px-4 py-3 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none transition-all placeholder:text-[#484f58]"
+                disabled={isVerifying}
+              />
+              {isVerifying && <div className="absolute right-3 top-1/2 -translate-y-1/2"><i className="fas fa-circle-notch fa-spin text-blue-500"></i></div>}
+            </div>
+            {loginError && <p className="text-red-400 text-xs text-left animate-bounce"><i className="fas fa-exclamation-triangle mr-1"></i> {loginError}</p>}
             <button 
-              onClick={() => {
-                const val = (document.getElementById('tokenInput') as HTMLInputElement).value;
-                if (val) handleLogin(val);
-              }}
-              className="w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 rounded-lg shadow-lg transition-all active:scale-95"
+              onClick={handleLogin}
+              disabled={isVerifying || !loginInput}
+              className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-[#30363d] disabled:cursor-not-allowed text-white font-semibold py-3 rounded-lg shadow-lg transition-all active:scale-95"
             >
-              Start Analysis
+              {isVerifying ? 'Verifying Identity...' : 'Start Analysis'}
             </button>
+            <p className="text-[10px] text-[#484f58] uppercase tracking-widest mt-4">Personal Access Token (Classic) Required</p>
           </div>
         </div>
       </div>
@@ -218,7 +244,7 @@ const App: React.FC = () => {
       <div className="w-full md:w-72 border-r border-[#30363d] bg-[#161b22] flex flex-col">
         <div className="p-4 border-b border-[#30363d] flex items-center justify-between">
           <div className="flex items-center gap-2 overflow-hidden">
-            <img src={auth.user?.avatar_url} className="w-6 h-6 rounded-full" alt="avatar" />
+            <img src={auth.user?.avatar_url} className="w-6 h-6 rounded-full border border-[#30363d]" alt="avatar" />
             <span className="font-bold text-xs text-white truncate">{auth.user?.login}</span>
           </div>
           <button onClick={handleLogout} className="text-[#8b949e] hover:text-red-400 text-xs transition-colors">
@@ -230,10 +256,11 @@ const App: React.FC = () => {
             <button
               key={repo.id}
               onClick={() => analyzeRepo(repo)}
-              className={`w-full text-left p-3 border-b border-[#30363d] hover:bg-[#1f242c] transition-all group relative ${selectedRepo?.id === repo.id ? 'bg-[#1f242c] border-l-4 border-l-blue-500' : ''}`}
+              disabled={loading}
+              className={`w-full text-left p-3 border-b border-[#30363d] hover:bg-[#1f242c] transition-all group relative ${selectedRepo?.id === repo.id ? 'bg-[#1f242c] border-l-4 border-l-blue-500' : ''} ${loading && analyzingRepoId !== repo.id ? 'opacity-50 cursor-not-allowed' : ''}`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-white group-hover:text-blue-400 block truncate">{repo.name}</span>
+                <span className={`text-xs font-semibold block truncate ${selectedRepo?.id === repo.id ? 'text-blue-400' : 'text-[#c9d1d9] group-hover:text-blue-400'}`}>{repo.name}</span>
                 {analyzingRepoId === repo.id && <i className="fas fa-circle-notch fa-spin text-blue-500 text-[10px]"></i>}
               </div>
               <span className="text-[10px] text-[#8b949e]">{repo.language || 'Unknown'}</span>
@@ -244,60 +271,82 @@ const App: React.FC = () => {
 
       <div className="flex-1 flex flex-col min-h-0">
         {!selectedRepo ? (
-          <div className="flex-1 flex flex-col items-center justify-center opacity-30">
-            <i className="fas fa-microchip text-7xl mb-4"></i>
-            <h2 className="text-2xl font-bold">Awaiting Signal...</h2>
+          <div className="flex-1 flex flex-col items-center justify-center opacity-30 text-[#8b949e]">
+            <i className="fas fa-microchip text-7xl mb-4 animate-pulse"></i>
+            <h2 className="text-2xl font-bold">Select a Repository to Begin Neural Mapping</h2>
           </div>
         ) : loading ? (
-          <div className="flex-1 flex flex-col items-center justify-center bg-[#0d1117] z-50">
-            <div className="relative mb-8">
-              <div className="w-24 h-24 border-4 border-blue-500/20 border-t-blue-500 rounded-full animate-spin"></div>
+          <div className="flex-1 flex flex-col items-center justify-center bg-[#0d1117] relative overflow-hidden">
+            <div className="absolute inset-0 opacity-10 bg-[radial-gradient(#58a6ff_1px,transparent_1px)] [background-size:20px_20px] animate-[pulse_4s_infinite]"></div>
+            <div className="relative mb-8 z-10">
+              <div className="w-28 h-28 border-4 border-blue-500/10 border-t-blue-500 rounded-full animate-spin"></div>
               <div className="absolute inset-0 flex items-center justify-center">
-                <i className="fas fa-brain text-2xl text-blue-500 animate-pulse"></i>
+                <i className="fas fa-dna text-3xl text-blue-500 animate-pulse"></i>
               </div>
             </div>
-            <p className="text-xl font-mono text-blue-400 mb-2">{loadingMessage}</p>
-            <div className="w-64 h-1 bg-[#161b22] rounded-full overflow-hidden">
-               <div className="h-full bg-blue-500 animate-[loading_2s_ease-in-out_infinite]" style={{ width: '40%' }}></div>
+            <p className="text-xl font-mono text-blue-400 mb-2 z-10 tracking-widest uppercase">{loadingMessage}</p>
+            <div className="w-72 h-1 bg-[#161b22] rounded-full overflow-hidden z-10">
+               <div className="h-full bg-gradient-to-r from-blue-500 to-purple-500 animate-[loading_2s_ease-in-out_infinite]" style={{ width: '60%' }}></div>
             </div>
+            <p className="text-[10px] text-[#484f58] mt-6 z-10">GEMINI IS ANALYZING RECENT COMMITS AND CODE PATTERNS</p>
           </div>
         ) : (
           <>
-            <div className="p-4 bg-[#161b22] border-b border-[#30363d] flex items-center justify-between">
-              <div className="flex items-center gap-4">
-                <h1 className="text-lg font-bold text-white">{selectedRepo.name}</h1>
-                <div className="flex border border-[#30363d] rounded-md overflow-hidden bg-[#0d1117]">
+            <div className="p-4 bg-[#161b22] border-b border-[#30363d] flex items-center justify-between shadow-sm z-20">
+              <div className="flex items-center gap-6">
+                <div>
+                  <h1 className="text-lg font-bold text-white flex items-center gap-2">
+                    <i className="fas fa-cube text-blue-500"></i>
+                    {selectedRepo.name}
+                  </h1>
+                </div>
+                <nav className="flex bg-[#0d1117] p-1 rounded-lg border border-[#30363d]">
                   {[
-                    { id: 'architecture', icon: 'fa-sitemap', label: 'Overview' },
-                    { id: 'explorer', icon: 'fa-folder-open', label: 'Deep Dive Explorer' },
-                    { id: 'commits', icon: 'fa-history', label: 'History' }
+                    { id: 'architecture', icon: 'fa-sitemap', label: 'Architecture Overview' },
+                    { id: 'explorer', icon: 'fa-folder-open', label: 'Deep Context Explorer' },
+                    { id: 'commits', icon: 'fa-history', label: 'Global History' }
                   ].map(tab => (
                     <button
                       key={tab.id}
                       onClick={() => setActiveTab(tab.id as any)}
-                      className={`px-3 py-1 text-xs transition-all flex items-center gap-2 ${activeTab === tab.id ? 'bg-blue-600 text-white' : 'text-[#8b949e] hover:bg-[#1f242c]'}`}
+                      className={`px-4 py-1.5 text-xs rounded-md transition-all flex items-center gap-2 ${activeTab === tab.id ? 'bg-blue-600 text-white shadow-lg' : 'text-[#8b949e] hover:bg-[#1f242c] hover:text-[#c9d1d9]'}`}
                     >
                       <i className={`fas ${tab.icon}`}></i> {tab.label}
                     </button>
                   ))}
-                </div>
+                </nav>
+              </div>
+              <div className="flex items-center gap-3">
+                 <span className="text-[10px] font-mono text-green-500 bg-green-500/10 px-2 py-1 rounded border border-green-500/20 uppercase">Model: Gemini 3 Pro</span>
               </div>
             </div>
 
             <div className="flex-1 overflow-y-auto custom-scrollbar p-6">
               {activeTab === 'architecture' && analysis && (
-                <div className="space-y-6">
+                <div className="space-y-6 animate-in fade-in duration-700">
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                     <div className="lg:col-span-2">
                       <ConnectionGraph analysis={analysis} />
                     </div>
                     <div className="space-y-6">
-                      <div className="bg-[#161b22] border border-[#30363d] rounded-lg p-5">
-                        <h3 className="text-xs font-bold text-purple-400 uppercase tracking-widest mb-3">Architectural DNA</h3>
-                        <p className="text-sm text-[#c9d1d9] leading-relaxed">{analysis.summary}</p>
-                        <div className="mt-4 pt-4 border-t border-[#30363d]">
-                          <span className="text-[10px] text-[#8b949e] uppercase">Pattern:</span>
-                          <span className="ml-2 text-xs font-mono text-white">{analysis.architectureType}</span>
+                      <div className="bg-[#161b22] border border-[#30363d] rounded-lg p-5 shadow-xl">
+                        <h3 className="text-xs font-bold text-purple-400 uppercase tracking-widest mb-4 flex items-center gap-2">
+                          <i className="fas fa-brain"></i> Architectural DNA
+                        </h3>
+                        <p className="text-sm text-[#c9d1d9] leading-relaxed italic border-l-2 border-purple-500/30 pl-4">{analysis.summary}</p>
+                        <div className="mt-6 space-y-4">
+                          <div className="p-3 bg-[#0d1117] rounded border border-[#30363d]">
+                            <span className="text-[10px] text-[#8b949e] uppercase block mb-1">Pattern Identification</span>
+                            <span className="text-xs font-mono text-white font-bold">{analysis.architectureType}</span>
+                          </div>
+                          <div className="p-3 bg-[#0d1117] rounded border border-[#30363d]">
+                             <span className="text-[10px] text-[#8b949e] uppercase block mb-1">Key Interaction Hubs</span>
+                             <div className="flex flex-wrap gap-2 mt-1">
+                               {analysis.files.slice(0, 4).map((f, i) => (
+                                 <span key={i} className="text-[10px] bg-blue-500/10 text-blue-400 px-2 py-0.5 rounded border border-blue-500/20">{f.path.split('/').pop()}</span>
+                               ))}
+                             </div>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -306,17 +355,17 @@ const App: React.FC = () => {
               )}
 
               {activeTab === 'explorer' && (
-                <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 h-full min-h-[600px]">
-                  <div className="lg:col-span-1 bg-[#161b22] border border-[#30363d] rounded-lg overflow-hidden flex flex-col">
+                <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 h-full min-h-[600px] animate-in slide-in-from-bottom-4 duration-500">
+                  <div className="lg:col-span-1 bg-[#161b22] border border-[#30363d] rounded-lg overflow-hidden flex flex-col shadow-lg">
                     <div className="p-3 bg-[#0d1117]/50 border-b border-[#30363d] space-y-3">
-                      <div className="flex items-center gap-2 text-xs">
-                        <button onClick={() => navigateToFolder('')} className="text-[#8b949e] hover:text-white">root</button>
+                      <div className="flex items-center gap-2 text-[10px] font-mono">
+                        <button onClick={() => navigateToFolder('')} className="text-blue-400 hover:underline">root</button>
                         {pathHistory.map((seg, i) => (
                           <React.Fragment key={i}>
                             <span className="text-[#484f58]">/</span>
                             <button 
                               onClick={() => navigateToFolder(pathHistory.slice(0, i+1).join('/'))}
-                              className="text-[#8b949e] hover:text-white truncate"
+                              className="text-blue-400 hover:underline truncate"
                             >
                               {seg}
                             </button>
@@ -328,8 +377,8 @@ const App: React.FC = () => {
                         <i className="fas fa-search absolute left-2 top-1/2 -translate-y-1/2 text-[10px] text-[#484f58]"></i>
                         <input 
                           type="text" 
-                          placeholder="Filter contents..."
-                          className="w-full bg-[#0d1117] border border-[#30363d] rounded-md pl-7 pr-3 py-1.5 text-[10px] text-white focus:outline-none focus:border-blue-500"
+                          placeholder="Filter directory..."
+                          className="w-full bg-[#0d1117] border border-[#30363d] rounded-md pl-7 pr-3 py-1.5 text-[10px] text-white focus:outline-none focus:border-blue-500 transition-all"
                           value={explorerSearch}
                           onChange={(e) => setExplorerSearch(e.target.value)}
                         />
@@ -345,15 +394,15 @@ const App: React.FC = () => {
                         <button
                           key={file.path}
                           onClick={() => file.type === 'dir' ? navigateToFolder(file.path) : handleDeepFileAnalysis(file)}
-                          className={`w-full text-left p-2.5 border-b border-[#30363d]/50 hover:bg-[#1f242c] flex items-center gap-3 transition-colors ${selectedFile?.path === file.path ? 'bg-blue-500/10' : ''}`}
+                          className={`w-full text-left p-3 border-b border-[#30363d]/50 hover:bg-[#1f242c] flex items-center gap-3 transition-colors ${selectedFile?.path === file.path ? 'bg-blue-500/10 border-l-2 border-l-blue-500' : ''}`}
                         >
                           <i className={`fas ${file.type === 'dir' ? 'fa-folder text-yellow-500' : 'fa-file-code text-blue-400'} w-4 text-center`}></i>
-                          <span className="text-xs text-[#c9d1d9] truncate">{file.name}</span>
+                          <span className="text-xs text-[#c9d1d9] truncate flex-1">{file.name}</span>
                         </button>
                       ))}
-                      {filteredFiles.length === 0 && (
+                      {!isFolderNavigating && filteredFiles.length === 0 && (
                         <div className="p-8 text-center text-[10px] text-[#484f58]">
-                          No files match your filter.
+                          No files found in this directory.
                         </div>
                       )}
                     </div>
@@ -361,56 +410,78 @@ const App: React.FC = () => {
 
                   <div className="lg:col-span-3 flex flex-col gap-6">
                     {explorerLoading ? (
-                      <div className="flex-1 flex flex-col items-center justify-center bg-[#161b22] border border-[#30363d] rounded-lg">
+                      <div className="flex-1 flex flex-col items-center justify-center bg-[#161b22] border border-[#30363d] rounded-lg animate-pulse">
                         <div className="relative mb-4">
-                          <i className="fas fa-atom text-4xl text-blue-500 animate-spin"></i>
-                          <i className="fas fa-brain absolute -top-1 -right-1 text-xs text-purple-400 animate-pulse"></i>
+                          <i className="fas fa-microscope text-5xl text-blue-500/20"></i>
+                          <i className="fas fa-search absolute inset-0 flex items-center justify-center text-blue-500 animate-bounce"></i>
                         </div>
-                        <p className="text-sm font-mono text-blue-400">Deep structural scan by Gemini...</p>
+                        <p className="text-sm font-mono text-blue-400 uppercase tracking-tighter">AI Structural Scanning in Progress...</p>
                       </div>
                     ) : selectedFile ? (
-                      <div className="bg-[#161b22] border border-[#30363d] rounded-lg p-6 animate-in slide-in-from-right-4 duration-500">
-                        <div className="flex items-center justify-between mb-6">
+                      <div className="bg-[#161b22] border border-[#30363d] rounded-lg p-6 shadow-2xl animate-in slide-in-from-right-4 duration-500">
+                        <div className="flex items-center justify-between mb-8 pb-4 border-b border-[#30363d]">
                           <h2 className="text-xl font-bold flex items-center gap-3">
-                            <i className="fas fa-microscope text-blue-500"></i>
+                            <i className="fas fa-file-code text-blue-500"></i>
                             {selectedFile.name}
                           </h2>
-                          <span className="text-[10px] px-2 py-1 bg-blue-500/10 text-blue-400 border border-blue-500/30 rounded uppercase font-bold tracking-tighter">File Context</span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[10px] px-2 py-1 bg-blue-500/10 text-blue-400 border border-blue-500/30 rounded font-bold">SHA: {selectedFile.sha?.substring(0, 7)}</span>
+                          </div>
                         </div>
 
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                          <div className="space-y-6">
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
+                          <div className="space-y-8">
                             <div>
-                              <h4 className="text-[10px] font-bold text-[#8b949e] uppercase mb-2 tracking-widest">Purpose & Importance</h4>
-                              <p className="text-sm text-[#c9d1d9] leading-relaxed">{fileAnalysis?.explanation}</p>
+                              <h4 className="text-[10px] font-bold text-blue-400 uppercase mb-3 tracking-widest flex items-center gap-2">
+                                <i className="fas fa-info-circle"></i> Purpose & Criticality
+                              </h4>
+                              <p className="text-sm text-[#c9d1d9] leading-relaxed bg-[#0d1117] p-4 rounded border border-[#30363d]">{fileAnalysis?.explanation}</p>
                             </div>
                             <div>
-                              <h4 className="text-[10px] font-bold text-[#8b949e] uppercase mb-2 tracking-widest">Key Logic Modules</h4>
-                              <div className="space-y-3">
+                              <h4 className="text-[10px] font-bold text-green-400 uppercase mb-3 tracking-widest flex items-center gap-2">
+                                <i className="fas fa-terminal"></i> Logic Modules & Logic Attribution
+                              </h4>
+                              <div className="space-y-4">
                                 {fileAnalysis?.keyFunctions.map((fn, i) => (
-                                  <div key={i} className="bg-[#0d1117] p-3 rounded border border-[#30363d] group hover:border-blue-500/50 transition-colors">
-                                    <p className="text-xs font-mono text-blue-400 mb-1">{fn.name}</p>
-                                    <p className="text-[11px] text-[#8b949e]">{fn.description}</p>
+                                  <div key={i} className="bg-[#0d1117] p-4 rounded border border-[#30363d] group hover:border-blue-500/50 transition-all">
+                                    <p className="text-xs font-mono text-blue-400 mb-2 flex justify-between">
+                                      <span>{fn.name}</span>
+                                    </p>
+                                    <p className="text-[11px] text-[#8b949e] leading-snug">{fn.description}</p>
                                   </div>
                                 ))}
                               </div>
                             </div>
                           </div>
-                          <div className="space-y-6">
-                            <div className="bg-[#0d1117] p-4 rounded border border-[#30363d]">
-                              <h4 className="text-[10px] font-bold text-yellow-500 uppercase mb-2 tracking-widest">Architecture Usage</h4>
-                              <p className="text-[11px] text-[#c9d1d9] leading-relaxed mb-4">{fileAnalysis?.usage}</p>
-                              <h4 className="text-[10px] font-bold text-red-500 uppercase mb-2 tracking-widest">Technical Pros & Cons</h4>
-                              <p className="text-[11px] text-[#c9d1d9] whitespace-pre-wrap leading-relaxed">{fileAnalysis?.prosAndCons}</p>
+                          <div className="space-y-8">
+                            <div className="bg-[#0d1117] p-5 rounded border border-[#30363d] shadow-inner">
+                              <h4 className="text-[10px] font-bold text-yellow-500 uppercase mb-3 tracking-widest flex items-center gap-2">
+                                <i className="fas fa-project-diagram"></i> Architecture Placement
+                              </h4>
+                              <p className="text-[11px] text-[#c9d1d9] leading-relaxed mb-6">{fileAnalysis?.usage}</p>
+                              
+                              <h4 className="text-[10px] font-bold text-red-500 uppercase mb-3 tracking-widest flex items-center gap-2">
+                                <i className="fas fa-shield-alt"></i> Technical Trade-offs
+                              </h4>
+                              <div className="text-[11px] text-[#c9d1d9] whitespace-pre-wrap leading-relaxed bg-red-500/5 p-3 rounded border border-red-500/10">
+                                {fileAnalysis?.prosAndCons}
+                              </div>
                             </div>
                             <div>
-                              <h4 className="text-[10px] font-bold text-[#8b949e] uppercase mb-2 tracking-widest">File Lineage (Contributors)</h4>
-                              <div className="space-y-2 max-h-48 overflow-y-auto custom-scrollbar">
+                              <h4 className="text-[10px] font-bold text-[#8b949e] uppercase mb-3 tracking-widest flex items-center gap-2">
+                                <i className="fas fa-users"></i> Responsible Contributors
+                              </h4>
+                              <div className="space-y-2 max-h-60 overflow-y-auto custom-scrollbar pr-2">
                                 {fileCommits.map((c, i) => (
-                                  <div key={i} className="flex items-center gap-3 text-[10px] p-2 hover:bg-[#1f242c] rounded">
-                                    <img src={c.author.avatar_url} className="w-5 h-5 rounded-full" alt="avatar" />
-                                    <span className="font-bold text-white min-w-[60px]">{c.author.login}</span>
-                                    <span className="text-[#8b949e] truncate flex-1">{c.message}</span>
+                                  <div key={i} className="flex items-start gap-3 text-[10px] p-2 hover:bg-[#1f242c] rounded group transition-all">
+                                    <img src={c.author.avatar_url} className="w-6 h-6 rounded-full border border-[#30363d]" alt="avatar" />
+                                    <div className="flex-1 min-w-0">
+                                      <div className="flex justify-between items-center mb-0.5">
+                                        <span className="font-bold text-white group-hover:text-blue-400">{c.author.login}</span>
+                                        <span className="text-[#484f58] text-[9px]">{new Date(c.date).toLocaleDateString()}</span>
+                                      </div>
+                                      <p className="text-[#8b949e] truncate leading-tight">{c.message}</p>
+                                    </div>
                                   </div>
                                 ))}
                               </div>
@@ -419,33 +490,36 @@ const App: React.FC = () => {
                         </div>
                       </div>
                     ) : folderAnalysis ? (
-                      <div className="bg-[#161b22] border border-[#30363d] rounded-lg p-6 animate-in fade-in duration-500">
-                        <div className="flex items-center justify-between mb-6">
-                          <h2 className="text-xl font-bold flex items-center gap-3">
-                            <i className="fas fa-folder-open text-yellow-500"></i>
+                      <div className="bg-[#161b22] border border-[#30363d] rounded-lg p-8 shadow-2xl animate-in fade-in duration-500">
+                        <div className="flex items-center justify-between mb-8 pb-4 border-b border-[#30363d]">
+                          <h2 className="text-xl font-bold flex items-center gap-3 text-yellow-500">
+                            <i className="fas fa-folder-open"></i>
                             {pathHistory[pathHistory.length - 1] || 'root'}
                           </h2>
-                          <span className="text-[10px] px-2 py-1 bg-yellow-500/10 text-yellow-500 border border-yellow-500/30 rounded uppercase font-bold tracking-tighter">Folder context</span>
+                          <span className="text-[10px] px-3 py-1 bg-yellow-500/10 text-yellow-500 border border-yellow-500/30 rounded-full font-bold uppercase tracking-widest">Directory Context</span>
                         </div>
 
-                        <div className="space-y-8">
+                        <div className="space-y-10">
                           <section>
-                            <h4 className="text-[10px] font-bold text-[#8b949e] uppercase mb-2 tracking-widest">Primary Objective</h4>
-                            <p className="text-sm text-[#c9d1d9] leading-relaxed">{folderAnalysis.purpose}</p>
+                            <h4 className="text-[10px] font-bold text-[#8b949e] uppercase mb-3 tracking-widest">Primary Objective</h4>
+                            <p className="text-sm text-[#c9d1d9] leading-relaxed bg-[#0d1117] p-5 rounded border border-[#30363d] border-l-4 border-l-yellow-500/50 shadow-inner">{folderAnalysis.purpose}</p>
                           </section>
 
                           <section>
-                            <h4 className="text-[10px] font-bold text-[#8b949e] uppercase mb-2 tracking-widest">Structural Significance</h4>
-                            <p className="text-sm text-[#c9d1d9] leading-relaxed">{folderAnalysis.significance}</p>
+                            <h4 className="text-[10px] font-bold text-[#8b949e] uppercase mb-3 tracking-widest">Structural Significance</h4>
+                            <p className="text-sm text-[#c9d1d9] leading-relaxed italic">{folderAnalysis.significance}</p>
                           </section>
 
                           <section>
-                            <h4 className="text-[10px] font-bold text-[#8b949e] uppercase mb-2 tracking-widest">Key Components Within</h4>
+                            <h4 className="text-[10px] font-bold text-[#8b949e] uppercase mb-4 tracking-widest">Component Breakdown</h4>
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                               {folderAnalysis.keyFilesDescription.map((file, idx) => (
-                                <div key={idx} className="bg-[#0d1117] p-3 rounded border border-[#30363d]">
-                                  <p className="text-xs font-bold text-blue-400 mb-1">{file.name}</p>
-                                  <p className="text-[11px] text-[#8b949e]">{file.role}</p>
+                                <div key={idx} className="bg-[#0d1117] p-4 rounded border border-[#30363d] hover:bg-[#161b22] transition-colors cursor-default">
+                                  <p className="text-xs font-bold text-blue-400 mb-1 flex items-center gap-2">
+                                    <i className="fas fa-file text-[10px]"></i>
+                                    {file.name}
+                                  </p>
+                                  <p className="text-[11px] text-[#8b949e] leading-snug">{file.role}</p>
                                 </div>
                               ))}
                             </div>
@@ -453,10 +527,10 @@ const App: React.FC = () => {
                         </div>
                       </div>
                     ) : (
-                      <div className="flex-1 flex items-center justify-center border-2 border-dashed border-[#30363d] rounded-lg opacity-40">
-                        <div className="text-center">
-                          <i className="fas fa-hand-pointer text-4xl mb-4"></i>
-                          <p>Navigate to a folder or click a file for a contextual breakdown</p>
+                      <div className="flex-1 flex items-center justify-center border-2 border-dashed border-[#30363d] rounded-xl bg-[#161b22]/30">
+                        <div className="text-center text-[#484f58] space-y-4">
+                          <i className="fas fa-mouse-pointer text-5xl opacity-20"></i>
+                          <p className="text-sm uppercase tracking-widest">Select a Node in the Tree for Contextual Intelligence</p>
                         </div>
                       </div>
                     )}
@@ -465,23 +539,28 @@ const App: React.FC = () => {
               )}
 
               {activeTab === 'commits' && (
-                <div className="max-w-4xl mx-auto space-y-4">
-                  <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
-                    <i className="fas fa-stream text-blue-500"></i>
-                    Global Repository Timeline
-                  </h3>
-                  <div className="space-y-3">
+                <div className="max-w-4xl mx-auto space-y-6 animate-in slide-in-from-bottom-4 duration-500">
+                  <div className="flex items-center justify-between mb-4">
+                    <h3 className="text-xl font-bold flex items-center gap-3">
+                      <i className="fas fa-stream text-blue-500"></i>
+                      Unified Development Timeline
+                    </h3>
+                  </div>
+                  <div className="space-y-4">
                     {commits.map((commit, idx) => (
-                      <div key={idx} className="bg-[#161b22] border border-[#30363d] p-4 rounded-lg flex items-start gap-4 hover:border-[#484f58] transition-all">
-                        <img src={commit.author.avatar_url} className="w-10 h-10 rounded-full border border-[#30363d]" alt="avatar" />
-                        <div className="flex-1">
-                          <div className="flex items-center justify-between mb-1">
-                            <span className="text-sm font-bold text-white">{commit.author.login}</span>
-                            <span className="text-xs text-[#8b949e]">{new Date(commit.date).toLocaleString()}</span>
+                      <div key={idx} className="bg-[#161b22] border border-[#30363d] p-5 rounded-xl flex items-start gap-5 hover:border-[#58a6ff]/40 transition-all hover:shadow-lg shadow-blue-500/5">
+                        <img src={commit.author.avatar_url} className="w-12 h-12 rounded-full border border-[#30363d] shadow-md" alt="avatar" />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between mb-2">
+                            <span className="text-sm font-bold text-white hover:text-blue-400 cursor-pointer">{commit.author.login}</span>
+                            <span className="text-xs text-[#484f58] font-mono">{new Date(commit.date).toLocaleString()}</span>
                           </div>
-                          <p className="text-sm text-[#c9d1d9] font-mono leading-snug">{commit.message}</p>
-                          <div className="mt-2 flex items-center gap-3">
-                            <span className="text-[10px] font-mono text-blue-400 bg-blue-500/10 px-1.5 py-0.5 rounded border border-blue-500/20">{commit.sha.substring(0, 7)}</span>
+                          <p className="text-sm text-[#c9d1d9] font-mono leading-relaxed bg-[#0d1117] p-3 rounded border border-[#30363d] mb-3">{commit.message}</p>
+                          <div className="flex items-center gap-4">
+                            <span className="text-[10px] font-mono text-blue-400 bg-blue-500/10 px-2 py-1 rounded border border-blue-500/20">{commit.sha.substring(0, 10)}</span>
+                            <a href={`https://github.com/${selectedRepo.full_name}/commit/${commit.sha}`} target="_blank" rel="noreferrer" className="text-[10px] text-[#484f58] hover:text-white transition-colors">
+                              <i className="fab fa-github mr-1"></i> VIEW ON GITHUB
+                            </a>
                           </div>
                         </div>
                       </div>
