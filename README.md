@@ -7,7 +7,7 @@ GitLens AI is a next-generation repository analysis tool powered by Gemini Pro. 
 
 ## 🚀 How to Use This Tool
 
-Anyone with a GitHub account can use GitLens AI to explore their projects in depth. Follow these simple steps:
+Anyone with a GitHub account can use GitLens AI. **Note: You do NOT need a Gemini API key.** The AI intelligence is built into the platform; you only provide a GitHub token to allow the app to read your code.
 
 ### 1. Generate a GitHub Access Token
 To read your repository data, the app needs permission via a **Personal Access Token (Classic)**:
@@ -52,7 +52,7 @@ To read your repository data, the app needs permission via a **Personal Access T
 ## 🛠️ Technology Stack
 - **Frontend**: React 19, Tailwind CSS.
 - **Visualization**: D3.js.
-- **AI Engine**: Google Gemini 3 Pro.
+- **AI Engine**: Google Gemini 3 Pro (Injected via Environment).
 - **Data Source**: GitHub REST API.
 
 ---
