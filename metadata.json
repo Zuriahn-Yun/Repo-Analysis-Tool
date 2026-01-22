@@ -1,0 +1,5 @@
+{
+  "name": "Repo Analysis Tool",
+  "description": "An advanced GitHub repository analyzer that uses Gemini AI to map file purposes, dependencies, and contributor insights through an interactive visual dashboard.",
+  "requestFramePermissions": []
+}
