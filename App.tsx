@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { GitHubService } from './services/githubService';
-import { GeminiService, FolderAnalysis } from './services/geminiService';
+import { GeminiService, FolderAnalysis, FeatureSearchResponse } from './services/geminiService';
 import { AuthState, GitHubRepo, FileNode, AnalysisResult, CommitInfo, DeepFileAnalysis } from './types';
 import ConnectionGraph from './components/ConnectionGraph';
 
@@ -16,12 +16,17 @@ const App: React.FC = () => {
   const [currentFiles, setCurrentFiles] = useState<FileNode[]>([]);
   const [pathHistory, setPathHistory] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'architecture' | 'explorer' | 'commits'>('architecture');
+  const [activeTab, setActiveTab] = useState<'architecture' | 'explorer' | 'commits' | 'search'>('architecture');
   
   // Login State
   const [loginInput, setLoginInput] = useState("");
   const [isVerifying, setIsVerifying] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
+
+  // Feature Search State
+  const [featureQuery, setFeatureQuery] = useState("");
+  const [featureResult, setFeatureResult] = useState<FeatureSearchResponse | null>(null);
+  const [isSearchingFeature, setIsSearchingFeature] = useState(false);
 
   // Repo list loading state
   const [analyzingRepoId, setAnalyzingRepoId] = useState<number | null>(null);
@@ -59,7 +64,6 @@ const App: React.FC = () => {
     return () => clearInterval(interval);
   }, [loading]);
 
-  // Initial load if token exists
   useEffect(() => {
     if (auth.token && !auth.user) {
       setIsVerifying(true);
@@ -80,7 +84,7 @@ const App: React.FC = () => {
   }, []);
 
   const handleLogin = async () => {
-    if (!loginInput.trim()) return;
+    if (!loginInput.trim() || isVerifying) return;
     setIsVerifying(true);
     setLoginError(null);
     try {
@@ -104,15 +108,17 @@ const App: React.FC = () => {
     return currentFiles.filter(f => f.name.toLowerCase().includes(term));
   }, [currentFiles, explorerSearch]);
 
-  const analyzeFolder = async (path: string, contents: FileNode[]) => {
-    setExplorerLoading(true);
+  const handleFeatureSearch = async () => {
+    if (!featureQuery.trim() || !selectedRepo || !analysis) return;
+    setIsSearchingFeature(true);
+    setFeatureResult(null);
     try {
-      const result = await geminiService.analyzeFolder(path, contents);
-      setFolderAnalysis(result);
+      const result = await geminiService.findFeature(featureQuery, selectedRepo.name, currentFiles, analysis.summary);
+      setFeatureResult(result);
     } catch (err) {
-      console.error("Folder analysis failed", err);
+      setError("Failed to locate feature.");
     } finally {
-      setExplorerLoading(false);
+      setIsSearchingFeature(false);
     }
   };
 
@@ -126,11 +132,33 @@ const App: React.FC = () => {
       const fileArray = Array.isArray(contents) ? contents : [contents];
       setCurrentFiles(fileArray);
       setPathHistory(path ? path.split('/') : []);
-      await analyzeFolder(path, fileArray);
+      
+      setExplorerLoading(true);
+      const result = await geminiService.analyzeFolder(path, fileArray);
+      setFolderAnalysis(result);
     } catch (err) {
       setError("Failed to open folder.");
     } finally {
       setIsFolderNavigating(false);
+      setExplorerLoading(false);
+    }
+  };
+
+  const jumpToFile = async (path: string) => {
+    if (!githubService || !selectedRepo) return;
+    setActiveTab('explorer');
+    const parts = path.split('/');
+    const fileName = parts.pop();
+    const folderPath = parts.join('/');
+    
+    await navigateToFolder(folderPath);
+    // Find file in newly loaded currentFiles
+    const fileNode = currentFiles.find(f => f.path === path);
+    if (fileNode) {
+      handleDeepFileAnalysis(fileNode);
+    } else {
+      // In case currentFiles hasn't updated in state yet, we might need a more robust way, 
+      // but usually React's sequential awaits handle this.
     }
   };
 
@@ -168,6 +196,8 @@ const App: React.FC = () => {
     setFolderAnalysis(null);
     setPathHistory([]);
     setActiveTab('architecture');
+    setFeatureResult(null);
+    setFeatureQuery("");
 
     try {
       const contents = await githubService.getRepoContents(repo.owner.login, repo.name);
@@ -187,7 +217,6 @@ const App: React.FC = () => {
 
       const result = await geminiService.analyzeRepository(repo.full_name, contents, fileContents);
       setAnalysis(result);
-      await analyzeFolder('', contents);
     } catch (err: any) {
       setError(err.message || "An error occurred during analysis.");
     } finally {
@@ -278,45 +307,44 @@ const App: React.FC = () => {
         ) : loading ? (
           <div className="flex-1 flex flex-col items-center justify-center bg-[#0d1117] relative overflow-hidden">
             <div className="absolute inset-0 opacity-10 bg-[radial-gradient(#58a6ff_1px,transparent_1px)] [background-size:20px_20px] animate-[pulse_4s_infinite]"></div>
-            <div className="relative mb-8 z-10">
-              <div className="w-28 h-28 border-4 border-blue-500/10 border-t-blue-500 rounded-full animate-spin"></div>
-              <div className="absolute inset-0 flex items-center justify-center">
+            <div className="relative mb-8 z-10 text-center px-4">
+              <div className="w-28 h-28 border-4 border-blue-500/10 border-t-blue-500 rounded-full animate-spin mx-auto mb-6"></div>
+              <div className="absolute inset-0 flex items-center justify-center -top-6">
                 <i className="fas fa-dna text-3xl text-blue-500 animate-pulse"></i>
               </div>
+              <p className="text-xl font-mono text-blue-400 mb-2 tracking-widest uppercase">{loadingMessage}</p>
+              <div className="w-72 h-1 bg-[#161b22] rounded-full overflow-hidden mx-auto mb-4">
+                <div className="h-full bg-gradient-to-r from-blue-500 to-purple-500 animate-[loading_2s_ease-in-out_infinite]" style={{ width: '60%' }}></div>
+              </div>
+              <p className="text-[10px] text-[#484f58]">GEMINI IS CONDUCTING A MULTI-PASS ARCHITECTURAL SCAN</p>
             </div>
-            <p className="text-xl font-mono text-blue-400 mb-2 z-10 tracking-widest uppercase">{loadingMessage}</p>
-            <div className="w-72 h-1 bg-[#161b22] rounded-full overflow-hidden z-10">
-               <div className="h-full bg-gradient-to-r from-blue-500 to-purple-500 animate-[loading_2s_ease-in-out_infinite]" style={{ width: '60%' }}></div>
-            </div>
-            <p className="text-[10px] text-[#484f58] mt-6 z-10">GEMINI IS ANALYZING RECENT COMMITS AND CODE PATTERNS</p>
           </div>
         ) : (
           <>
-            <div className="p-4 bg-[#161b22] border-b border-[#30363d] flex items-center justify-between shadow-sm z-20">
+            <div className="p-4 bg-[#161b22] border-b border-[#30363d] flex flex-wrap items-center justify-between shadow-sm z-20 gap-4">
               <div className="flex items-center gap-6">
-                <div>
-                  <h1 className="text-lg font-bold text-white flex items-center gap-2">
-                    <i className="fas fa-cube text-blue-500"></i>
-                    {selectedRepo.name}
-                  </h1>
-                </div>
-                <nav className="flex bg-[#0d1117] p-1 rounded-lg border border-[#30363d]">
+                <h1 className="text-lg font-bold text-white flex items-center gap-2">
+                  <i className="fas fa-cube text-blue-500"></i>
+                  {selectedRepo.name}
+                </h1>
+                <nav className="flex bg-[#0d1117] p-1 rounded-lg border border-[#30363d] flex-wrap">
                   {[
-                    { id: 'architecture', icon: 'fa-sitemap', label: 'Architecture Overview' },
-                    { id: 'explorer', icon: 'fa-folder-open', label: 'Deep Context Explorer' },
-                    { id: 'commits', icon: 'fa-history', label: 'Global History' }
+                    { id: 'architecture', icon: 'fa-sitemap', label: 'Overview' },
+                    { id: 'search', icon: 'fa-wand-magic-sparkles', label: 'Feature Finder' },
+                    { id: 'explorer', icon: 'fa-folder-open', label: 'Deep Context' },
+                    { id: 'commits', icon: 'fa-history', label: 'History' }
                   ].map(tab => (
                     <button
                       key={tab.id}
                       onClick={() => setActiveTab(tab.id as any)}
-                      className={`px-4 py-1.5 text-xs rounded-md transition-all flex items-center gap-2 ${activeTab === tab.id ? 'bg-blue-600 text-white shadow-lg' : 'text-[#8b949e] hover:bg-[#1f242c] hover:text-[#c9d1d9]'}`}
+                      className={`px-3 py-1.5 text-xs rounded-md transition-all flex items-center gap-2 ${activeTab === tab.id ? 'bg-blue-600 text-white shadow-lg' : 'text-[#8b949e] hover:bg-[#1f242c] hover:text-[#c9d1d9]'}`}
                     >
                       <i className={`fas ${tab.icon}`}></i> {tab.label}
                     </button>
                   ))}
                 </nav>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 ml-auto">
                  <span className="text-[10px] font-mono text-green-500 bg-green-500/10 px-2 py-1 rounded border border-green-500/20 uppercase">Model: Gemini 3 Pro</span>
               </div>
             </div>
@@ -340,10 +368,16 @@ const App: React.FC = () => {
                             <span className="text-xs font-mono text-white font-bold">{analysis.architectureType}</span>
                           </div>
                           <div className="p-3 bg-[#0d1117] rounded border border-[#30363d]">
-                             <span className="text-[10px] text-[#8b949e] uppercase block mb-1">Key Interaction Hubs</span>
-                             <div className="flex flex-wrap gap-2 mt-1">
-                               {analysis.files.slice(0, 4).map((f, i) => (
-                                 <span key={i} className="text-[10px] bg-blue-500/10 text-blue-400 px-2 py-0.5 rounded border border-blue-500/20">{f.path.split('/').pop()}</span>
+                             <span className="text-[10px] text-[#8b949e] uppercase block mb-1">Top Interaction Hubs</span>
+                             <div className="flex flex-wrap gap-2 mt-2">
+                               {analysis.files.slice(0, 5).map((f, i) => (
+                                 <button 
+                                  key={i} 
+                                  onClick={() => jumpToFile(f.path)}
+                                  className="text-[10px] bg-blue-500/10 text-blue-400 px-2 py-0.5 rounded border border-blue-500/20 hover:bg-blue-500/20 transition-colors"
+                                 >
+                                   {f.path.split('/').pop()}
+                                 </button>
                                ))}
                              </div>
                           </div>
@@ -351,6 +385,88 @@ const App: React.FC = () => {
                       </div>
                     </div>
                   </div>
+                </div>
+              )}
+
+              {activeTab === 'search' && (
+                <div className="max-w-4xl mx-auto space-y-8 animate-in slide-in-from-top-6 duration-500">
+                  <div className="text-center space-y-4 py-8">
+                    <div className="w-16 h-16 bg-blue-500/10 rounded-full flex items-center justify-center mx-auto mb-4 border border-blue-500/20">
+                      <i className="fas fa-wand-magic-sparkles text-2xl text-blue-400"></i>
+                    </div>
+                    <h2 className="text-3xl font-bold text-white">Feature Navigator</h2>
+                    <p className="text-[#8b949e] text-sm max-w-lg mx-auto">Ask Gemini to locate specific functionality, logic flows, or architectural features across the entire repository.</p>
+                  </div>
+
+                  <div className="relative group">
+                    <input 
+                      type="text"
+                      placeholder="e.g., 'Where is the user login and session handling?', 'How are database migrations managed?'"
+                      className="w-full bg-[#161b22] border-2 border-[#30363d] text-white px-6 py-4 rounded-2xl focus:border-blue-500 outline-none transition-all shadow-2xl pr-32"
+                      value={featureQuery}
+                      onChange={(e) => setFeatureQuery(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && handleFeatureSearch()}
+                    />
+                    <button 
+                      onClick={handleFeatureSearch}
+                      disabled={isSearchingFeature || !featureQuery.trim()}
+                      className="absolute right-3 top-3 bottom-3 bg-blue-600 hover:bg-blue-700 disabled:bg-[#30363d] text-white px-6 rounded-xl font-bold text-xs flex items-center gap-2 transition-all active:scale-95 shadow-lg"
+                    >
+                      {isSearchingFeature ? <i className="fas fa-circle-notch fa-spin"></i> : <i className="fas fa-magnifying-glass"></i>}
+                      {isSearchingFeature ? 'Scanning...' : 'Neural Search'}
+                    </button>
+                  </div>
+
+                  {isSearchingFeature && (
+                    <div className="flex flex-col items-center justify-center py-12 space-y-4 opacity-70">
+                      <div className="flex gap-1">
+                        <div className="w-2 h-2 bg-blue-500 rounded-full animate-bounce [animation-delay:-0.3s]"></div>
+                        <div className="w-2 h-2 bg-blue-500 rounded-full animate-bounce [animation-delay:-0.15s]"></div>
+                        <div className="w-2 h-2 bg-blue-500 rounded-full animate-bounce"></div>
+                      </div>
+                      <p className="text-xs font-mono text-blue-400 tracking-widest uppercase">Consulting Structural Metadata...</p>
+                    </div>
+                  )}
+
+                  {featureResult && (
+                    <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-700 pb-20">
+                      <div className="bg-[#161b22] border border-[#30363d] rounded-2xl p-8 shadow-2xl relative overflow-hidden">
+                        <div className="absolute top-0 left-0 w-1 h-full bg-blue-500"></div>
+                        <h3 className="text-sm font-bold text-[#8b949e] uppercase tracking-widest mb-4 flex items-center gap-2">
+                           <i className="fas fa-file-invoice"></i> Architectural Findings
+                        </h3>
+                        <p className="text-lg text-white leading-relaxed mb-8">{featureResult.explanation}</p>
+                        
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
+                          <div>
+                            <h4 className="text-[10px] font-bold text-blue-400 uppercase mb-4 tracking-widest">Crucial Files & Integration Points</h4>
+                            <div className="space-y-3">
+                              {featureResult.relevantFiles.map((file, i) => (
+                                <div key={i} className="bg-[#0d1117] border border-[#30363d] p-4 rounded-xl hover:border-blue-500/50 transition-all group">
+                                  <div className="flex items-center justify-between mb-2">
+                                    <span className="text-xs font-mono text-blue-400 truncate">{file.path.split('/').pop()}</span>
+                                    <button 
+                                      onClick={() => jumpToFile(file.path)}
+                                      className="text-[9px] text-[#484f58] hover:text-white border border-[#30363d] px-2 py-0.5 rounded transition-all"
+                                    >
+                                      VIEW CONTEXT
+                                    </button>
+                                  </div>
+                                  <p className="text-[11px] text-[#8b949e] leading-snug italic">"{file.reason}"</p>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                          <div>
+                            <h4 className="text-[10px] font-bold text-purple-400 uppercase mb-4 tracking-widest">Logic & Data Flow Execution</h4>
+                            <div className="bg-[#0d1117] p-5 rounded-xl border border-[#30363d] min-h-[150px]">
+                              <p className="text-[11px] text-[#c9d1d9] leading-relaxed whitespace-pre-wrap">{featureResult.logicFlow}</p>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

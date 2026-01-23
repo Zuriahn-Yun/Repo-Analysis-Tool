@@ -8,6 +8,12 @@ export interface FolderAnalysis {
   keyFilesDescription: { name: string; role: string }[];
 }
 
+export interface FeatureSearchResponse {
+  explanation: string;
+  relevantFiles: { path: string; reason: string }[];
+  logicFlow: string;
+}
+
 export class GeminiService {
   private ai: GoogleGenAI;
 
@@ -72,6 +78,55 @@ export class GeminiService {
     });
 
     return JSON.parse(response.text || '{}') as AnalysisResult;
+  }
+
+  async findFeature(query: string, repoName: string, fileStructure: FileNode[], repoSummary: string): Promise<FeatureSearchResponse> {
+    const fileList = fileStructure.map(f => `${f.path} (${f.type})`).join('\n');
+    const prompt = `
+      Repository: ${repoName}
+      Global Summary: ${repoSummary}
+      
+      User is looking for a feature/logic described as: "${query}"
+
+      Tasks:
+      1. Explain where in the repo this feature is likely implemented.
+      2. List the specific files involved and why each is relevant.
+      3. Describe the logic flow for this feature (e.g., from UI component to API call to backend).
+
+      STRUCTURE:
+      ${fileList}
+
+      Respond ONLY with JSON.
+    `;
+
+    const response = await this.ai.models.generateContent({
+      model: 'gemini-3-pro-preview',
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            explanation: { type: Type.STRING },
+            relevantFiles: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  path: { type: Type.STRING },
+                  reason: { type: Type.STRING }
+                },
+                required: ["path", "reason"]
+              }
+            },
+            logicFlow: { type: Type.STRING }
+          },
+          required: ["explanation", "relevantFiles", "logicFlow"]
+        }
+      }
+    });
+
+    return JSON.parse(response.text || '{}') as FeatureSearchResponse;
   }
 
   async analyzeFolder(path: string, contents: FileNode[]): Promise<FolderAnalysis> {
